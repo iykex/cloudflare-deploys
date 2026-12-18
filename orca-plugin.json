@@ -1,0 +1,95 @@
+{
+  "manifestVersion": 2,
+  "id": "cloudflare-deploys",
+  "name": "Cloudflare Deploys",
+  "version": "0.1.0",
+  "description": "See Cloudflare Pages and Workers deploys for the focused workspace: deployments, Workers Builds, pass rate and build times, stages and build logs, retry and rollback, and a live deploy status in the status bar.",
+  "repository": "https://github.com/iykex/cloudflare-deploys",
+  "engines": {
+    "orca": ">=1.4.248"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "cloudflare-deploys",
+        "title": "Cloudflare",
+        "icon": "cloud",
+        "entry": "src/panel.tsx",
+        "ui": "components"
+      }
+    ],
+    "commands": [
+      {
+        "id": "cloudflare-deploys.refresh",
+        "title": "Cloudflare: Refresh deploy status"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "cf-status",
+        "text": "Cloudflare \u2026",
+        "icon": "cloud",
+        "tooltip": "Cloudflare deploy status for this workspace",
+        "command": "cloudflare-deploys.refresh"
+      }
+    ],
+    "events": [
+      {
+        "on": "workspace.changed"
+      }
+    ],
+    "settings": [
+      {
+        "key": "project",
+        "title": "Project override",
+        "description": "pages/<project> or worker/<script> (a bare name is looked up as either). Leave empty to use the workspace's wrangler config, or the Pages project connected to its origin repository.",
+        "type": "string",
+        "default": "",
+        "maxLength": 100
+      },
+      {
+        "key": "accountId",
+        "title": "Account ID",
+        "description": "Needed when the token can't list accounts. Leave empty to use CLOUDFLARE_ACCOUNT_ID, the wrangler config's account_id, or every account the token can see.",
+        "type": "string",
+        "default": "",
+        "maxLength": 64
+      },
+      {
+        "key": "refreshSeconds",
+        "title": "Poll interval (seconds)",
+        "description": "How often the status bar checks the latest deployment.",
+        "type": "integer",
+        "default": 60,
+        "minimum": 15,
+        "maximum": 900
+      },
+      {
+        "key": "notify",
+        "title": "Notify when a deployment finishes",
+        "type": "boolean",
+        "default": true
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "storage:own"
+    },
+    {
+      "kind": "settings:own"
+    },
+    {
+      "kind": "secrets:own"
+    },
+    {
+      "kind": "notifications:show"
+    }
+  ]
+}
