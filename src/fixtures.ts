@@ -38,7 +38,7 @@ export function fixtureContext(kind: 'pages' | 'worker'): ProjectContext {
     tokens: [{ id: 't1', label: 'Acme' }],
     tokenSource: kind === 'pages' ? 'saved' : 'workspace',
     tokenLabel: kind === 'pages' ? 'Acme' : '.env.local',
-    ...(kind === 'worker' ? { workspaceTokenFile: '.env.local' } : {})
+    ...(kind === 'worker' ? { workspaceTokenFile: '.env.local', workspaceTokenHint: 'x9Qa', workspaceTokenSaved: false } : {})
   }
 }
 

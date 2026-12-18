@@ -9,6 +9,8 @@ declare module 'orca' {
     'cf.context': { output: ProjectContext }
     /** Checks an API token against Cloudflare and adds it to the tokens saved in the plugin's secrets. */
     'cf.addToken': { input: { token: string }; output: Result<SavedToken> }
+    /** Checks the focused workspace's env-file token and saves it with the others, so other projects in that account can use it. */
+    'cf.saveWorkspaceToken': { output: Result<SavedToken> }
     /** Forgets one saved token. */
     'cf.removeToken': { input: { id: string }; output: Result<null> }
     /** Pages deployments, or a Worker's deployment history, newest first. */

@@ -152,13 +152,17 @@ export async function resolveContext(orca: OrcaWorkerApi): Promise<ProjectContex
     wsPath = ws && !remoteHost ? ws.path : null
   }
   const cands = await candidates(orca, wsPath)
-  const tokens = (await savedTokens(orca)).map(({ id, label }) => ({ id, label }))
+  const saved = await savedTokens(orca)
+  const tokens = saved.map(({ id, label }) => ({ id, label }))
+  const wsToken = wsPath ? readEnvToken(wsPath) : null
   const base = {
     branch,
     hasToken: cands.length > 0,
     tokens,
     workspaceName: ctx?.displayName,
-    workspaceTokenFile: cands.find((c) => c.source === 'workspace')?.label
+    ...(wsToken
+      ? { workspaceTokenFile: wsToken.file, workspaceTokenHint: wsToken.token.slice(-4), workspaceTokenSaved: saved.some((t) => t.token === wsToken.token) }
+      : {})
   }
   const fromSetting = parseProjectSetting(settings.project)
   if (settings.project.trim() && !fromSetting)
@@ -235,14 +239,12 @@ export default function activate(orca: OrcaWorkerApi): void {
   // Orca accepts only plain JSON: drop fields left undefined.
   orca.panels.handle('cf.context', async () => JSON.parse(JSON.stringify(await resolveContext(orca))))
 
-  orca.panels.handle('cf.addToken', async ({ token: raw }) => {
-    const value = raw.trim()
-    if (!value) return { ok: false as const, error: 'Paste a token first.' }
+  async function addToken(value: string, accountHint: string | null, suffix = '') {
     try {
       const list = await savedTokens(orca)
       if (list.some((t) => t.token === value)) return { ok: false as const, error: 'That token is already saved.' }
       const settings = await readSettings(orca)
-      const label = await checkToken(value, settings.accountId || ambientAccountId())
+      const label = (await checkToken(value, settings.accountId || accountHint || ambientAccountId())) + suffix
       const saved = { id: newId(), label, token: value }
       await writeTokens(orca, [...list, saved])
       targetCache.clear()
@@ -252,6 +254,21 @@ export default function activate(orca: OrcaWorkerApi): void {
     } catch (error) {
       return { ok: false as const, error: friendlyError(error) }
     }
+  }
+
+  orca.panels.handle('cf.addToken', async ({ token: raw }) => {
+    const value = raw.trim()
+    if (!value) return { ok: false as const, error: 'Paste a token first.' }
+    return addToken(value, null)
+  })
+
+  orca.panels.handle('cf.saveWorkspaceToken', async () => {
+    const ctx = await orca.host.call('workspace.readContext').catch(() => null)
+    const list = ctx?.workspaceId ? await orca.host.call('workspace.list').catch(() => null) : null
+    const ws = list?.workspaces.find((w) => w.id === ctx?.workspaceId)
+    const found = ws && (!ws.hostId || ws.hostId === 'local') ? readEnvToken(ws.path) : null
+    if (!found) return { ok: false as const, error: 'This workspace has no token in its env files.' }
+    return addToken(found.token, found.accountId, ` (from ${found.file})`)
   })
 
   orca.panels.handle('cf.removeToken', async ({ id }) => {

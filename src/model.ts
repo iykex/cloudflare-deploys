@@ -39,6 +39,10 @@ export type ProjectContext = {
   tokens: SavedToken[]
   /** The workspace env file holding a token, when there is one. */
   workspaceTokenFile?: string
+  /** The last 4 characters of that token, to tell it apart. Never the whole token. */
+  workspaceTokenHint?: string
+  /** That token is already one of the saved tokens. */
+  workspaceTokenSaved?: boolean
   error?: string
 }
 

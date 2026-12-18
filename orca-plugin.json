@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "cloudflare-deploys",
   "name": "Cloudflare Deploys",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "See Cloudflare Pages and Workers deploys for the focused workspace: deployments, Workers Builds, pass rate and build times, stages and build logs, retry and rollback, and a live deploy status in the status bar.",
   "repository": "https://github.com/iykex/cloudflare-deploys",
   "engines": {

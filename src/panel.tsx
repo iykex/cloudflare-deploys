@@ -128,6 +128,16 @@ async function saveToken(): Promise<void> {
   await loadContext()
 }
 
+/** Copies the workspace's env-file token into the saved tokens (in the worker: the panel never sees it). */
+async function saveWorkspaceToken(): Promise<void> {
+  set(busy, 'wsToken')
+  set(tokenError, null)
+  const answer = await plugin.request('cf.saveWorkspaceToken').catch(fail)
+  set(busy, null)
+  if (!answer.ok) set(tokenError, answer.error)
+  await loadContext()
+}
+
 async function removeToken(id: string): Promise<void> {
   await plugin.request('cf.removeToken', { id }).catch(fail)
   await loadContext()
@@ -194,11 +204,31 @@ function TokenSetup() {
     >
       <Stack gap="sm">
         {ctx?.workspaceTokenFile && (
-          <Callout tone="success" icon="check">
-            <Text size="sm">
-              {ctx.workspaceName ?? 'This workspace'} has its own token in <Code>{ctx.workspaceTokenFile}</Code>.
+          <Stack gap="xs">
+            <Text size="sm" weight="medium">
+              This workspace’s token
             </Text>
-          </Callout>
+            <Row justify="between" align="center" gap="sm">
+              <Stack gap="none">
+                <Text size="sm" truncate>
+                  <Code>{`••••${ctx.workspaceTokenHint ?? ''}`}</Code> from <Code>{ctx.workspaceTokenFile}</Code>
+                </Text>
+                <Text size="xs" muted>
+                  {ctx.tokenSource === 'workspace'
+                    ? `In use for ${ctx.target?.name ?? 'this project'}.`
+                    : ctx.target
+                      ? 'Found, but another token found this project first.'
+                      : 'Found, but it couldn’t find this project.'}
+                  {ctx.workspaceTokenSaved ? ' Also saved below.' : ''}
+                </Text>
+              </Stack>
+              {!ctx.workspaceTokenSaved && (
+                <Button size="sm" variant="outline" icon="add" disabled={read(busy) === 'wsToken'} onPress={saveWorkspaceToken}>
+                  {read(busy) === 'wsToken' ? 'Checking…' : 'Save to Orca'}
+                </Button>
+              )}
+            </Row>
+          </Stack>
         )}
         {tokens.length > 0 && (
           <Stack gap="xs">
@@ -690,7 +720,7 @@ export default function Panel() {
           />
           <IconButton
             icon="settings"
-            label="Cloudflare token"
+            label="Cloudflare tokens"
             tooltip={ctx?.tokenSource ? `Tokens · using ${SOURCE_TEXT[ctx.tokenSource]}${ctx.tokenSource === 'workspace' || ctx.tokenSource === 'saved' ? ` (${ctx.tokenLabel})` : ''}` : 'Cloudflare tokens'}
             variant="ghost"
             disabled={!ctx}

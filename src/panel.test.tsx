@@ -10,6 +10,7 @@ const host = (kind: 'pages' | 'worker', hasToken = true) => {
       'cf.context': () => ({ ...fixtureContext(kind), hasToken: token, tokens: token ? [{ id: 't1', label: 'Acme' }] : [] }),
       'cf.addToken': ({ token: t }) => (t === 'good' ? ((token = true), { ok: true as const, data: { id: 't1', label: 'Acme' } }) : { ok: false as const, error: 'Cloudflare rejected the token (401).' }),
       'cf.removeToken': () => ({ ok: true as const, data: null }),
+      'cf.saveWorkspaceToken': () => (actions.push('saveWorkspaceToken'), { ok: true as const, data: { id: 't2', label: 'Acme (from .env.local)' } }),
       'cf.deployments': () => ({ ok: true as const, data: kind === 'pages' ? fixturePagesDeployments : fixtureWorkerDeployments }),
       'cf.builds': () => ({ ok: true as const, data: kind === 'worker' ? fixtureBuilds : [] }),
       'cf.detail': ({ kind: k, id }) => ({ ok: true as const, data: fixtureDetail(k, id) }),
@@ -54,6 +55,17 @@ test('rolls a Worker back only after confirming', async () => {
   assert.deepEqual(actions, [])
   await view.press({ text: 'Roll back' })
   assert.deepEqual(actions, [`rollback:${old.id}`])
+  assert.deepEqual(view.errors, [])
+  await view.unmount()
+})
+
+test('shows the workspace token masked and saves it without the panel seeing it', async () => {
+  const { h, actions } = host('worker')
+  const view = await mount(panel, { host: h })
+  await view.press({ label: 'Cloudflare tokens' })
+  assert.ok(view.find({ text: '••••x9Qa' }))
+  await view.press({ text: 'Save to Orca' })
+  assert.deepEqual(actions, ['saveWorkspaceToken'])
   assert.deepEqual(view.errors, [])
   await view.unmount()
 })
