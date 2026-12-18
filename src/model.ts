@@ -26,8 +26,8 @@ export type SavedToken = { id: string; label: string }
 export type ProjectContext = {
   target: Target | null
   branch: string | null
-  /** Where the target came from: the setting, the workspace's wrangler config, or its Git remote. */
-  source: 'setting' | 'wrangler' | 'repo' | 'none'
+  /** Where the target came from: the setting, a wrangler config, a deploy workflow, or the Git remote. */
+  source: 'setting' | 'wrangler' | 'workflow' | 'repo' | 'none'
   workspaceName?: string
   /** Any token to try: the workspace's env file, a saved one, the environment or wrangler. */
   hasToken: boolean

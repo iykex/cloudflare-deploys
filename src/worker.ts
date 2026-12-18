@@ -17,13 +17,14 @@ import {
   listAccounts,
   pagesDeployments,
   pagesDetail,
+  projectHints,
   readEnvToken,
-  readWrangler,
   remoteUrl,
   workerBuilds,
   workerDeployments,
   workerDetail,
-  type Account
+  type Account,
+  type ProjectHint
 } from './cloudflare'
 import {
   fixtureBuilds,
@@ -180,40 +181,48 @@ export async function resolveContext(orca: OrcaWorkerApi): Promise<ProjectContex
   return { ...base, target: hit.target, source: hit.source, error: hit.error, tokenSource: used?.source, tokenLabel: used?.label }
 
   async function locate(): Promise<Located> {
-    let wrangler: ReturnType<typeof readWrangler> = null
+    let hints: ProjectHint[] = []
+    let hintAccount: string | null = null
     let repo: string | null = null
-    if (!fromSetting) {
+    if (fromSetting) hints = [{ kind: fromSetting.kind, name: fromSetting.name, from: 'setting' }]
+    else {
       if (!ctx?.workspaceId) return { target: null, source: 'none', error: 'Focus a workspace, or set a project in Settings → Plugins → Cloudflare Deploys.' }
       if (remoteHost) return { target: null, source: 'none', error: 'This workspace is on a remote host; set the project in Settings.' }
       if (wsPath) {
-        wrangler = readWrangler(wsPath)
-        const remote = wrangler ? null : await remoteUrl(wsPath)
+        ;({ hints, accountId: hintAccount } = projectHints(wsPath))
+        const remote = await remoteUrl(wsPath)
         repo = remote ? repoFromRemote(remote) : null
       }
-      if (!wrangler && !repo)
-        return { target: null, source: 'none', error: `"${ctx.displayName}" has no wrangler config and no GitHub or GitLab remote. Set a project in Settings.` }
+      if (!hints.length && !repo)
+        return { target: null, source: 'none', error: `"${ctx.displayName}" has no wrangler config, no Cloudflare deploy workflow and no GitHub or GitLab remote. Set a project in Settings.` }
     }
-    const source: ProjectContext['source'] = fromSetting ? 'setting' : wrangler ? 'wrangler' : 'repo'
-    const want = { kind: fromSetting?.kind ?? wrangler?.kind ?? null, name: fromSetting?.name ?? wrangler?.name ?? null, repo }
+    const sourceOf = (h: ProjectHint | null): ProjectContext['source'] =>
+      fromSetting ? 'setting' : !h ? 'repo' : h.from.includes('wrangler') ? 'wrangler' : 'workflow'
+    const wants: { hint: ProjectHint | null; kind: ProjectHint['kind']; name: string | null; repo: string | null }[] = [
+      ...hints.map((h) => ({ hint: h, kind: h.kind, name: h.name, repo: null })),
+      ...(repo && !fromSetting ? [{ hint: null, kind: 'pages' as const, name: null, repo }] : [])
+    ]
     const failures: string[] = []
     let transient = false
     for (const c of cands) {
       try {
-        const accounts = await accountsFor(c.token, settings.accountId || c.accountHint || wrangler?.accountId || ambientAccountId() || null)
-        const target = accounts.length ? await findTarget(c.token, accounts, want) : null
-        if (target) return { target: { ...target, tokenRef: c.ref }, source }
+        const accounts = await accountsFor(c.token, settings.accountId || c.accountHint || hintAccount || ambientAccountId() || null)
+        for (const w of accounts.length ? wants : []) {
+          const target = await findTarget(c.token, accounts, w)
+          if (target) return { target: { ...target, tokenRef: c.ref }, source: sourceOf(w.hint) }
+        }
       } catch (error) {
         const msg = friendlyError(error)
         if (!/401|403|permission/i.test(msg)) transient = true
         failures.push(`${c.label}: ${msg}`)
       }
     }
-    const what = fromSetting ? `"${fromSetting.name}"` : wrangler ? `"${wrangler.name}" (from wrangler config)` : `a Pages project connected to ${repo}`
+    const looked = [...hints.map((h) => `"${h.name}" (${h.from})`), ...(repo && !fromSetting ? [`a Pages project connected to ${repo}`] : [])]
     const tried = cands.length === 1 ? `the token (${cands[0].label})` : `${cands.length} tokens`
     return {
       target: null,
-      source,
-      error: `Couldn't find ${what} with ${tried}. Add the token for that Cloudflare account, or put CLOUDFLARE_API_TOKEN in the project's .env.local.${failures.length ? `\n${failures.join('\n')}` : ''}`,
+      source: fromSetting ? 'setting' : hints.length ? sourceOf(hints[0]) : 'repo',
+      error: `Couldn't find ${looked.join(' or ')} with ${tried}. Add the token for that Cloudflare account, or set the project in Settings.${failures.length ? `\n${failures.join('\n')}` : ''}`,
       transient
     }
   }

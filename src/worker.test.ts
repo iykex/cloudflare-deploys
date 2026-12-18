@@ -1,6 +1,6 @@
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
 import * as main from './worker'
-import { buildStatus, pagesStatus, parseEnvToken, readEnvToken, parseWrangler, setHttp, stripJsonc } from './cloudflare'
+import { buildStatus, pagesStatus, parseEnvToken, parseWorkflow, projectHints, readEnvToken, parseWrangler, setHttp, stripJsonc } from './cloudflare'
 import { healthOf, parseProjectSetting, repoFromRemote } from './model'
 
 const ACC = 'acc1'
@@ -135,6 +135,44 @@ test('finds a project token in a github-secrets env file, after the usual env fi
   assert.equal(readEnvToken(dir)?.file, 'github-secrets.env')
   writeFileSync(`${dir}/.env.local`, 'CLOUDFLARE_API_TOKEN=local\n')
   assert.equal(readEnvToken(dir)?.file, '.env.local')
+})
+
+test('reads project names from deploy workflows', () => {
+  const vars = { CLOUDFLARE_PROJECT_NAME: 'from-secrets' }
+  const names = (yml: string, v: Record<string, string> = vars) => parseWorkflow('ci.yml', yml, v).map((h) => `${h.kind}:${h.name}`)
+  assert.deepEqual(names('run: npx wrangler pages deploy dist --project-name "${{ secrets.CLOUDFLARE_PROJECT_NAME }}" --branch production'), ['pages:from-secrets'])
+  assert.deepEqual(names('run: npx wrangler pages deploy dist --project-name ${{ secrets.CLOUDFLARE_PROJECT_NAME }}', {}), [])
+  assert.deepEqual(names('run: wrangler pages deploy dist --project-name=lstunnel-x-platform --branch="${GITHUB_REF_NAME}"'), ['pages:lstunnel-x-platform'])
+  assert.deepEqual(
+    names('matrix:\n  include:\n    - { app: landing_web, project: edunex-landing }\n    - { app: admin_web, project: edunex-console }\nsteps:\n  - with:\n      command: pages deploy apps/${{ matrix.app }}/dist --project-name=${{ matrix.project }}'),
+    ['pages:edunex-landing', 'pages:edunex-console']
+  )
+  assert.deepEqual(
+    names("env:\n  PROJECT: ${{ secrets.CLOUDFLARE_PAGES_PROJECT || 'aegis' }}\nrun: npx wrangler pages deploy --branch main", {}),
+    ['pages:aegis']
+  )
+  assert.deepEqual(
+    names('vercel:\n  run: |\n    PROJECT_NAME="${VERCEL_NAME:-erp}"\npages:\n  run: |\n    PROJECT_NAME="${CLOUDFLARE_PAGES_PROJECT_NAME:-ops-console}"\n    wrangler pages deploy apps/ops/dist \\\n      --project-name "${PROJECT_NAME}" \\\n      --branch main', {}),
+    ['pages:ops-console']
+  )
+  assert.deepEqual(names('run: npx wrangler deploy --name "$WORKER_NAME"\nenv:\n  WORKER_NAME: api-worker', {}), ['worker:api-worker'])
+})
+
+test('finds projects in workflows and in wrangler configs one folder down', async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync } = (await import('node:fs')) as unknown as {
+    mkdtempSync(prefix: string): string
+    mkdirSync(path: string, o?: { recursive?: boolean }): void
+    writeFileSync(path: string, text: string): void
+  }
+  const dir = mkdtempSync('/tmp/cf-hints-')
+  mkdirSync(`${dir}/.github/workflows`, { recursive: true })
+  mkdirSync(`${dir}/worker`)
+  writeFileSync(`${dir}/github-secrets.env`, 'CLOUDFLARE_PROJECT_NAME=shop\nCLOUDFLARE_ACCOUNT_ID=acc1\n')
+  writeFileSync(`${dir}/.github/workflows/deploy_cloudflare_pages.yml`, 'run: npx wrangler pages deploy dist --project-name "${{ secrets.CLOUDFLARE_PROJECT_NAME }}"\n')
+  writeFileSync(`${dir}/worker/wrangler.toml`, 'name = "shop-api"\nmain = "src/index.ts"\n')
+  const { hints, accountId } = projectHints(dir)
+  assert.deepEqual(hints.map((h) => `${h.kind}:${h.name}`), ['pages:shop', 'worker:shop-api'])
+  assert.equal(accountId, 'acc1')
 })
 
 test('computes health per environment', async () => {

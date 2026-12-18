@@ -16,9 +16,20 @@ A sidebar panel and status bar item for Cloudflare Pages and Workers in the focu
 ## Finding the project
 
 1. The **Project override** setting: `pages/<project>`, `worker/<script>`, or a bare name.
-2. The workspace's `wrangler.jsonc` / `wrangler.json` / `wrangler.toml`: its `name`, plus
+2. `wrangler.jsonc` / `wrangler.json` / `wrangler.toml` in the workspace root: its `name`, plus
    `pages_build_output_dir` (Pages) or `main` (Worker), and `account_id` if it has one.
-3. A Pages project connected to the workspace's `origin` GitHub or GitLab repository.
+3. What the repo's CI deploys, for projects deployed from GitHub Actions or CircleCI
+   (`.github/workflows/*.yml`, `.circleci/config.yml`):
+   - `wrangler pages deploy … --project-name <name>`, `projectName:` (pages-action), `wrangler deploy --name <name>`;
+   - the name can be a literal, `${{ secrets.X }}` / `vars.` / `env.` / `matrix.`, `$X`, `${X:-default}`, or
+     `${{ secrets.X || 'default' }}`. Variables are filled in from the project's env files (`github-secrets.env`
+     and the like), then from the workflow's own definitions, using the nearest one above the deploy line;
+   - with no `--project-name`, the usual variables (`CLOUDFLARE_PAGES_PROJECT`, `PROJECT_NAME`, …).
+4. Wrangler configs one folder down (`frontend/`, `worker/`, …).
+5. A Pages project connected to the workspace's `origin` GitHub or GitLab repository.
+
+Every candidate is tried with every token until one is found. A name that exists only as a GitHub secret,
+with no local copy, can't be resolved; set the project override for those.
 
 The plugin searches every account the token can see. Set **Account ID** (or `CLOUDFLARE_ACCOUNT_ID`)
 when the token can't list accounts.

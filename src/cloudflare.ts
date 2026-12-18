@@ -1,7 +1,7 @@
 // Cloudflare API v4 access for the worker: Pages deployments, Worker deployments and Workers Builds.
 // https://developers.cloudflare.com/api/
 import { execFile } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import type { Deployment, DeploymentDetail, Stage, Status, Target, VersionInfo } from './model'
 
@@ -612,4 +612,167 @@ export function friendlyError(error: unknown): string {
   if (/timeout|aborted/i.test(message)) return 'Cloudflare did not answer in time.'
   if (/fetch failed|ENOTFOUND|ECONNREFUSED/i.test(message)) return 'Could not reach api.cloudflare.com.'
   return message
+}
+
+// ---- deploy workflows ---------------------------------------------------------------------------------
+
+/** Every KEY=value in a project's env files (the first file to define a key wins). */
+export function readEnvVars(dir: string): Record<string, string> {
+  const vars: Record<string, string> = {}
+  for (const file of ENV_TOKEN_FILES) {
+    let text: string
+    try {
+      text = readFileSync(`${dir}/${file}`, 'utf8')
+    } catch {
+      continue
+    }
+    for (const line of text.split('\n')) {
+      const m = /^[ \t]*(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_]*)[ \t]*=[ \t]*(.*)$/.exec(line)
+      if (!m || m[1] in vars) continue
+      let v = m[2].trim()
+      if (/^["']/.test(v)) {
+        const end = v.indexOf(v[0], 1)
+        v = v.slice(1, end < 0 ? undefined : end)
+      } else v = v.replace(/\s+#.*$/, '')
+      if (v.trim()) vars[m[1]] = v.trim()
+    }
+  }
+  return vars
+}
+
+export type ProjectHint = { kind: 'pages' | 'worker' | null; name: string; from: string }
+
+const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$/
+
+/**
+ * Resolves a workflow value to the project names it can stand for, best first: a literal;
+ * `${{ secrets.X || 'default' }}` (also vars., env., matrix.); `$X`, `${X}` or `${X:-default}`.
+ * Variables are looked up in the project's env files, then in the workflow's own definitions
+ * (`X: value`, `X=value`, `{ x: value }` in a matrix), following references a few levels deep.
+ */
+export function resolveValues(raw: string, vars: Record<string, string>, workflow: string, depth = 3, at = workflow.length): string[] {
+  const v = raw.trim().replace(/^(["'])(.*)\1$/, '$2').trim()
+  if (depth < 0 || !v) return []
+  const out: string[] = []
+  const add = (names: string[]) => names.forEach((n) => out.includes(n) || out.push(n))
+  const lookup = (key: string, all: boolean): string[] => {
+    const found: string[] = []
+    if (vars[key] && NAME_RE.test(vars[key])) found.push(vars[key])
+    const k = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    // The definition nearest above the use first (a file can set the same name per job), then the rest.
+    const defs = [
+      ...workflow.matchAll(new RegExp(`^[ \\t]*(?:export[ \\t]+|-[ \\t]*)?${k}[ \\t]*[:=][ \\t]*(.+?)[ \\t]*(?:#.*)?$`, 'gm')),
+      ...workflow.matchAll(new RegExp(`[{,][ \\t]*${k}[ \\t]*:[ \\t]*([^,}\\n]+)`, 'g'))
+    ].sort((a, b) => {
+      const da = (a.index ?? 0) <= at ? at - (a.index ?? 0) : Infinity
+      const db = (b.index ?? 0) <= at ? at - (b.index ?? 0) : Infinity
+      return da === db ? (a.index ?? 0) - (b.index ?? 0) : da - db
+    })
+    if (all) defs.sort((a, b) => (a.index ?? 0) - (b.index ?? 0))
+    for (const m of defs) {
+      if (m[1] === raw.trim()) continue
+      for (const n of resolveValues(m[1], vars, workflow, depth - 1, m.index ?? at)) if (!found.includes(n)) found.push(n)
+      if (found.length && !all) break
+    }
+    return found
+  }
+  const gh = /^\$\{\{\s*(.+?)\s*\}\}$/.exec(v)
+  if (gh) {
+    for (const part of gh[1].split('||').map((x) => x.trim())) {
+      const ref = /^(secrets|vars|env|matrix|inputs)\.([A-Za-z_][A-Za-z0-9_-]*)$/.exec(part)
+      if (ref) add(lookup(ref[2], ref[1] === 'matrix'))
+      else if (/^'[^']*'$/.test(part) && NAME_RE.test(part.slice(1, -1))) add([part.slice(1, -1)])
+    }
+    return out
+  }
+  const sh = /^\$\{([A-Za-z_][A-Za-z0-9_]*)(?::?[-=]([^}]*))?\}$/.exec(v) ?? /^\$([A-Za-z_][A-Za-z0-9_]*)$/.exec(v)
+  if (sh) {
+    add(lookup(sh[1], false))
+    if (sh[2] !== undefined) add(resolveValues(sh[2], vars, workflow, depth - 1, at))
+    return out
+  }
+  return NAME_RE.test(v) ? [v] : []
+}
+
+/** Project names a CI config deploys: `pages deploy --project-name …`, `projectName: …`, `wrangler deploy --name …`. */
+export function parseWorkflow(file: string, text: string, vars: Record<string, string>): ProjectHint[] {
+  const hints: ProjectHint[] = []
+  const add = (kind: ProjectHint['kind'], raws: string[], at: number) => {
+    for (const raw of raws)
+      for (const name of resolveValues(raw, vars, text, 3, at))
+        if (!hints.some((h) => h.name === name)) hints.push({ kind, name, from: file })
+  }
+  const value = String.raw`("[^"]*"|'[^']*'|\$\{\{[^}]*\}\}|[^\s"']+)`
+  // Walk the original lines (so positions match `text`), joining shell `\` continuations.
+  const lines = text.split('\n')
+  let offset = 0
+  for (let i = 0; i < lines.length; i++) {
+    const at = offset
+    let line = lines[i]
+    offset += lines[i].length + 1
+    while (/\\\s*$/.test(line) && i + 1 < lines.length) {
+      i++
+      line = line.replace(/\\\s*$/, ' ') + lines[i].trim()
+      offset += lines[i].length + 1
+    }
+    if (/pages\s+(?:deploy|publish)/.test(line)) {
+      const named = new RegExp(`--project-name(?:=|\\s+)${value}`).exec(line)?.[1]
+      // No --project-name: wrangler reads it from a config or the environment; try the usual variable names.
+      add('pages', named ? [named] : ['$CLOUDFLARE_PAGES_PROJECT', '$CLOUDFLARE_PROJECT_NAME', '$PAGES_PROJECT', '$PROJECT_NAME', '$PROJECT'], at)
+    } else if (/wrangler(?:@\S+)?\s+deploy|command:\s*deploy/.test(line)) {
+      const named = new RegExp(`--name(?:=|\\s+)${value}`).exec(line)?.[1]
+      if (named) add('worker', [named], at)
+    }
+    const pn = /^\s*projectName:\s*(.+?)\s*(?:#.*)?$/.exec(line)
+    if (pn) add('pages', [pn[1]], at)
+  }
+  return hints
+}
+
+function listDir(dir: string): { name: string; isDirectory(): boolean; isFile(): boolean }[] {
+  try {
+    return readdirSync(dir, { withFileTypes: true })
+  } catch {
+    return []
+  }
+}
+
+/**
+ * The projects a repository deploys, best guess first: wrangler configs at the root, then what its
+ * GitHub workflows / CircleCI config deploy, then wrangler configs one folder down (frontend/, worker/…).
+ */
+export function projectHints(dir: string): { hints: ProjectHint[]; accountId: string | null } {
+  const hints: ProjectHint[] = []
+  let accountId: string | null = null
+  const push = (h: ProjectHint) => {
+    if (!hints.some((x) => x.name === h.name && (x.kind === h.kind || !x.kind || !h.kind))) hints.push(h)
+  }
+  const root = readWrangler(dir)
+  if (root) {
+    push({ kind: root.kind, name: root.name, from: 'wrangler config' })
+    accountId = root.accountId
+  }
+  const vars = readEnvVars(dir)
+  const ciFiles = listDir(`${dir}/.github/workflows`)
+    .filter((e) => e.isFile() && /\.ya?ml$/.test(e.name))
+    .map((e) => `.github/workflows/${e.name}`)
+    .sort((a, b) => Number(/cloudflare|pages|deploy/i.test(b)) - Number(/cloudflare|pages|deploy/i.test(a)))
+  for (const file of [...ciFiles, '.circleci/config.yml']) {
+    let text: string
+    try {
+      text = readFileSync(`${dir}/${file}`, 'utf8')
+    } catch {
+      continue
+    }
+    for (const h of parseWorkflow(file, text, vars)) push(h)
+  }
+  for (const e of listDir(dir)) {
+    if (!e.isDirectory() || e.name.startsWith('.') || e.name === 'node_modules') continue
+    const sub = readWrangler(`${dir}/${e.name}`)
+    if (sub) {
+      push({ kind: sub.kind, name: sub.name, from: `${e.name}/wrangler config` })
+      accountId ??= sub.accountId
+    }
+  }
+  return { hints: hints.slice(0, 8), accountId: accountId ?? vars.CLOUDFLARE_ACCOUNT_ID ?? vars.CF_ACCOUNT_ID ?? null }
 }

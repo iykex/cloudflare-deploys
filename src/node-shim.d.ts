@@ -9,6 +9,10 @@ declare module 'node:child_process' {
 }
 declare module 'node:fs' {
   export function readFileSync(path: string, encoding: 'utf8'): string
+  export function readdirSync(path: string, options: { withFileTypes: true }): { name: string; isDirectory(): boolean; isFile(): boolean }[]
+  export function mkdtempSync(prefix: string): string
+  export function mkdirSync(path: string, options?: { recursive?: boolean }): void
+  export function writeFileSync(path: string, text: string): void
 }
 declare module 'node:os' {
   export function homedir(): string

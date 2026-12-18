@@ -506,7 +506,8 @@ function DetailView() {
   const active = isActive(d.status)
   const msg = read(notice)
   const working = read(busy) !== null
-  const canRetry = d.kind === 'pages' && !active
+  // Cloudflare can only retry Git builds; direct uploads (wrangler pages deploy from CI) have nothing to rebuild.
+  const canRetry = d.kind === 'pages' && !active && d.trigger !== 'direct upload'
   const canRollback = !d.live && d.status === 'success' && d.environment === 'production' && (d.kind === 'pages' || d.kind === 'worker')
   const title = d.kind === 'build' ? 'Build' : d.kind === 'worker' ? 'Deployment' : d.environment === 'production' ? 'Production deployment' : 'Preview deployment'
   return (
