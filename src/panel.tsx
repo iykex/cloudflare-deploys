@@ -190,7 +190,7 @@ function TokenSetup() {
   return (
     <Card
       title={first ? 'Connect Cloudflare' : 'Cloudflare tokens'}
-      description="Each Cloudflare account needs its own API token. For each workspace the panel tries the project’s own .env.local / .dev.vars / .env first, then each token saved here, and uses the first one that finds the project."
+      description="Each Cloudflare account needs its own API token. For each workspace the panel tries the project’s own env files first (.env.local, .dev.vars, .env, github-secrets.env and similar), then each token saved here, and uses the first one that finds the project."
     >
       <Stack gap="sm">
         {ctx?.workspaceTokenFile && (

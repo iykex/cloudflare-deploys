@@ -563,9 +563,21 @@ export function parseEnvToken(text: string): { token: string | null; accountId: 
   return { token: get('CLOUDFLARE_API_TOKEN') ?? get('CF_API_TOKEN'), accountId: get('CLOUDFLARE_ACCOUNT_ID') ?? get('CF_ACCOUNT_ID') }
 }
 
-/** The project's own token, from the env files wrangler and most deploy scripts read. */
+/** Where a project keeps its token: the env files wrangler and deploy scripts read, then the files
+ *  some projects keep their GitHub Actions secrets in. */
+export const ENV_TOKEN_FILES = [
+  '.env.local',
+  '.dev.vars',
+  '.env',
+  '.github-secret.env',
+  'github-secret.env',
+  '.github-secrets.env',
+  'github-secrets.env'
+] as const
+
+/** The project's own token, from the first of ENV_TOKEN_FILES that has one. */
 export function readEnvToken(dir: string): EnvToken | null {
-  for (const file of ['.env.local', '.dev.vars', '.env']) {
+  for (const file of ENV_TOKEN_FILES) {
     try {
       const { token, accountId } = parseEnvToken(readFileSync(`${dir}/${file}`, 'utf8'))
       if (token) return { token, accountId, file }

@@ -28,8 +28,9 @@ when the token can't list accounts.
 Different projects usually live in different Cloudflare accounts, each with its own API token. For the
 focused workspace the plugin tries, in order:
 
-1. The project's own `CLOUDFLARE_API_TOKEN` (and `CLOUDFLARE_ACCOUNT_ID`) from `.env.local`, `.dev.vars`
-   or `.env` in the workspace root.
+1. The project's own `CLOUDFLARE_API_TOKEN` (and `CLOUDFLARE_ACCOUNT_ID`) from the first of these in the
+   workspace root that has one: `.env.local`, `.dev.vars`, `.env`, `.github-secret.env`, `github-secret.env`,
+   `.github-secrets.env`, `github-secrets.env`.
 2. Each token saved in the panel (⚙ → Add token). Add one for each account you deploy to.
 3. `CLOUDFLARE_API_TOKEN` in Orca's environment, then the OAuth token from `wrangler login` while it
    hasn't expired (the plugin never refreshes it).

@@ -1,6 +1,6 @@
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
 import * as main from './worker'
-import { buildStatus, pagesStatus, parseEnvToken, parseWrangler, setHttp, stripJsonc } from './cloudflare'
+import { buildStatus, pagesStatus, parseEnvToken, readEnvToken, parseWrangler, setHttp, stripJsonc } from './cloudflare'
 import { healthOf, parseProjectSetting, repoFromRemote } from './model'
 
 const ACC = 'acc1'
@@ -120,6 +120,21 @@ test('reads wrangler configs and remotes', () => {
   assert.equal(parseProjectSetting('a/b/c'), null)
   assert.deepEqual(parseEnvToken('FOO=1\nexport CLOUDFLARE_API_TOKEN="abc123" # dev\nCLOUDFLARE_ACCOUNT_ID=acc9 # x\n'), { token: 'abc123', accountId: 'acc9' })
   assert.deepEqual(parseEnvToken('# CLOUDFLARE_API_TOKEN=nope\nCLOUDFLARE_API_TOKEN=\n'), { token: null, accountId: null })
+})
+
+test('finds a project token in a github-secrets env file, after the usual env files', async () => {
+  const { mkdtempSync, writeFileSync } = (await import('node:fs')) as unknown as {
+    mkdtempSync(prefix: string): string
+    writeFileSync(path: string, text: string): void
+  }
+  const dir = mkdtempSync('/tmp/cf-env-')
+  assert.equal(readEnvToken(dir), null)
+  writeFileSync(`${dir}/github-secrets.env`, 'CLOUDFLARE_API_TOKEN=fromSecrets\nCLOUDFLARE_ACCOUNT_ID=acc7\n')
+  assert.deepEqual(readEnvToken(dir), { token: 'fromSecrets', accountId: 'acc7', file: 'github-secrets.env' })
+  writeFileSync(`${dir}/.env`, 'OTHER=1\n')
+  assert.equal(readEnvToken(dir)?.file, 'github-secrets.env')
+  writeFileSync(`${dir}/.env.local`, 'CLOUDFLARE_API_TOKEN=local\n')
+  assert.equal(readEnvToken(dir)?.file, '.env.local')
 })
 
 test('computes health per environment', async () => {
