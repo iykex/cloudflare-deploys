@@ -1,5 +1,5 @@
 // The panel <-> worker contract, declared once: src/panel.tsx and src/worker.ts both read it.
-import type { Deployment, DeploymentDetail, ProjectContext, Result, Target } from './model'
+import type { Deployment, DeploymentDetail, ProjectContext, Result, SavedToken, Target } from './model'
 
 export {}
 
@@ -7,10 +7,10 @@ declare module 'orca' {
   interface PluginRequests {
     /** The Pages project or Worker to show, the branch, and whether a token is set up. */
     'cf.context': { output: ProjectContext }
-    /** Checks an API token against Cloudflare and stores it in the plugin's secrets. */
-    'cf.setToken': { input: { token: string }; output: Result<{ user: string }> }
-    /** Forgets the stored token. */
-    'cf.clearToken': { output: Result<null> }
+    /** Checks an API token against Cloudflare and adds it to the tokens saved in the plugin's secrets. */
+    'cf.addToken': { input: { token: string }; output: Result<SavedToken> }
+    /** Forgets one saved token. */
+    'cf.removeToken': { input: { id: string }; output: Result<null> }
     /** Pages deployments, or a Worker's deployment history, newest first. */
     'cf.deployments': { input: { target: Target }; output: Result<Deployment[]> }
     /** Workers Builds for a Git-connected Worker; empty for Pages or unconnected Workers. */

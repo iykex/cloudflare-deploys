@@ -15,7 +15,13 @@ export type Target = {
   productionBranch?: string
   /** `owner/repo` of the connected Git repository, when there is one. */
   repo?: string
+  /** Which token found it: `ws:<workspace path>`, `saved:<id>`, `env` or `wrangler`. Never the token itself. */
+  tokenRef: string
 }
+
+export type TokenSource = 'workspace' | 'saved' | 'env' | 'wrangler'
+/** A token saved in the panel, as the panel sees it. */
+export type SavedToken = { id: string; label: string }
 
 export type ProjectContext = {
   target: Target | null
@@ -23,10 +29,16 @@ export type ProjectContext = {
   /** Where the target came from: the setting, the workspace's wrangler config, or its Git remote. */
   source: 'setting' | 'wrangler' | 'repo' | 'none'
   workspaceName?: string
+  /** Any token to try: the workspace's env file, a saved one, the environment or wrangler. */
   hasToken: boolean
-  tokenSource?: 'secret' | 'env' | 'wrangler'
-  /** Account name(s) the token can see, once checked. */
-  user?: string
+  /** The token the target was found with. */
+  tokenSource?: TokenSource
+  /** What that token is: account name(s) for a saved token, the file name for a workspace token. */
+  tokenLabel?: string
+  /** Tokens saved in the panel. */
+  tokens: SavedToken[]
+  /** The workspace env file holding a token, when there is one. */
+  workspaceTokenFile?: string
   error?: string
 }
 

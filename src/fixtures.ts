@@ -13,7 +13,8 @@ export const fixturePages: Target = {
   accountName: 'Acme',
   url: 'https://acme.dev',
   productionBranch: 'main',
-  repo: 'acme/site'
+  repo: 'acme/site',
+  tokenRef: 'saved:t1'
 }
 
 export const fixtureWorker: Target = {
@@ -23,7 +24,8 @@ export const fixtureWorker: Target = {
   accountName: 'Acme',
   tag: 'f00dfeed',
   url: 'https://acme-api.acme.workers.dev',
-  productionBranch: 'main'
+  productionBranch: 'main',
+  tokenRef: 'ws:/work/api'
 }
 
 export function fixtureContext(kind: 'pages' | 'worker'): ProjectContext {
@@ -33,8 +35,10 @@ export function fixtureContext(kind: 'pages' | 'worker'): ProjectContext {
     source: 'wrangler',
     workspaceName: kind === 'pages' ? 'site' : 'api',
     hasToken: true,
-    tokenSource: 'secret',
-    user: 'Acme'
+    tokens: [{ id: 't1', label: 'Acme' }],
+    tokenSource: kind === 'pages' ? 'saved' : 'workspace',
+    tokenLabel: kind === 'pages' ? 'Acme' : '.env.local',
+    ...(kind === 'worker' ? { workspaceTokenFile: '.env.local' } : {})
   }
 }
 

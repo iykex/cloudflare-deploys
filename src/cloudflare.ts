@@ -152,6 +152,7 @@ function pagesTarget(p: ApiPagesProject, account: Account): Target {
     name: p.name,
     accountId: account.id,
     accountName: account.name || undefined,
+    tokenRef: '',
     url: host ? `https://${host}` : undefined,
     productionBranch: p.production_branch ?? p.source?.config?.production_branch,
     repo: owner && repo ? `${owner}/${repo}` : undefined
@@ -177,6 +178,7 @@ async function findWorker(token: string, account: Account, name: string): Promis
     name: s.id,
     accountId: account.id,
     accountName: account.name || undefined,
+    tokenRef: '',
     tag: s.tag,
     url: sub?.subdomain ? `https://${s.id}.${sub.subdomain}.workers.dev` : undefined
   }
@@ -544,6 +546,34 @@ export function parseWrangler(file: string, text: string): WranglerHint | null {
     kind: typeof pagesDir === 'string' ? 'pages' : typeof main === 'string' ? 'worker' : null,
     accountId: typeof account === 'string' ? account : null
   }
+}
+
+export type EnvToken = { token: string; accountId: string | null; file: string }
+
+/** `CLOUDFLARE_API_TOKEN` (and `CLOUDFLARE_ACCOUNT_ID`) from a dotenv file's text. */
+export function parseEnvToken(text: string): { token: string | null; accountId: string | null } {
+  const get = (key: string) => {
+    const m = new RegExp(`^[ \\t]*(?:export[ \\t]+)?${key}[ \\t]*=[ \\t]*(.*)$`, 'm').exec(text)
+    if (!m) return null
+    let v = m[1].trim()
+    if (/^["']/.test(v)) v = v.slice(1, v.indexOf(v[0], 1) < 0 ? undefined : v.indexOf(v[0], 1))
+    else v = v.replace(/\s+#.*$/, '')
+    return v.trim() || null
+  }
+  return { token: get('CLOUDFLARE_API_TOKEN') ?? get('CF_API_TOKEN'), accountId: get('CLOUDFLARE_ACCOUNT_ID') ?? get('CF_ACCOUNT_ID') }
+}
+
+/** The project's own token, from the env files wrangler and most deploy scripts read. */
+export function readEnvToken(dir: string): EnvToken | null {
+  for (const file of ['.env.local', '.dev.vars', '.env']) {
+    try {
+      const { token, accountId } = parseEnvToken(readFileSync(`${dir}/${file}`, 'utf8'))
+      if (token) return { token, accountId, file }
+    } catch {
+      /* not there */
+    }
+  }
+  return null
 }
 
 export function readWrangler(dir: string): WranglerHint | null {

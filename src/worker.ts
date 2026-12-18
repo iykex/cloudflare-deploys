@@ -1,5 +1,10 @@
 // The plugin's worker: answers the panel and, because the plugin has a status bar item, keeps
 // running while enabled, polling the focused workspace's latest Cloudflare deployment.
+//
+// Each Cloudflare account has its own token, so a project's token is chosen per workspace: the
+// workspace's own env file first, then each token saved in the panel, then the environment and
+// `wrangler login`. The first token that finds the project is remembered on the target as a
+// reference (`tokenRef`), never the token itself, and every later call for that target uses it.
 import type { OrcaWorkerApi } from 'orca/worker'
 import {
   ambientAccountId,
@@ -12,6 +17,7 @@ import {
   listAccounts,
   pagesDeployments,
   pagesDetail,
+  readEnvToken,
   readWrangler,
   remoteUrl,
   workerBuilds,
@@ -26,11 +32,12 @@ import {
   fixturePagesDeployments,
   fixtureWorkerDeployments
 } from './fixtures'
-import type { Deployment, ProjectContext, Result, Target } from './model'
+import type { Deployment, ProjectContext, Result, SavedToken, Target, TokenSource } from './model'
 import { glyphOf, isActive, parseProjectSetting, repoFromRemote, stateOf } from './model'
 
 const STATUS_ITEM = 'cf-status'
-const TOKEN_KEY = 'apiToken'
+const TOKENS_KEY = 'apiTokens'
+const LEGACY_TOKEN_KEY = 'apiToken'
 
 let timer: ReturnType<typeof setInterval> | undefined
 
@@ -53,25 +60,76 @@ async function fixtureMode(orca: OrcaWorkerApi): Promise<'pages' | 'worker' | nu
   return v === true ? 'pages' : v === 'worker' ? 'worker' : null
 }
 
-async function token(orca: OrcaWorkerApi): Promise<{ token: string; source: 'secret' | 'env' | 'wrangler' } | null> {
-  const stored = await orca.secrets.get(TOKEN_KEY).catch(() => null)
-  return stored ? { token: stored, source: 'secret' } : ambientToken()
+// ---- tokens ----------------------------------------------------------------------------------------
+
+type StoredToken = SavedToken & { token: string }
+
+/** Saved tokens, oldest first. A token saved by 0.1.0 (one key) is moved into the list. */
+async function savedTokens(orca: OrcaWorkerApi): Promise<StoredToken[]> {
+  const raw = await orca.secrets.get(TOKENS_KEY).catch(() => null)
+  let list: StoredToken[] = []
+  try {
+    const parsed = raw ? (JSON.parse(raw) as unknown) : []
+    if (Array.isArray(parsed))
+      list = parsed.filter((t): t is StoredToken => Boolean(t && typeof t.id === 'string' && typeof t.token === 'string' && typeof t.label === 'string'))
+  } catch {
+    /* unreadable: start over */
+  }
+  const legacy = await orca.secrets.get(LEGACY_TOKEN_KEY).catch(() => null)
+  if (legacy) {
+    if (!list.some((t) => t.token === legacy)) list.push({ id: newId(), label: 'Saved token', token: legacy })
+    await orca.secrets.set(TOKENS_KEY, JSON.stringify(list))
+    await orca.secrets.delete(LEGACY_TOKEN_KEY).catch(() => {})
+  }
+  return list
 }
 
-async function withToken<T>(orca: OrcaWorkerApi, fn: (t: string) => Promise<T>): Promise<Result<T>> {
-  const t = await token(orca)
-  if (!t) return { ok: false as const, error: 'No Cloudflare API token. Add one in the panel.' }
+async function writeTokens(orca: OrcaWorkerApi, list: StoredToken[]): Promise<void> {
+  if (list.length) await orca.secrets.set(TOKENS_KEY, JSON.stringify(list))
+  else await orca.secrets.delete(TOKENS_KEY)
+}
+
+function newId(): string {
+  return `t${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`
+}
+
+type Candidate = { ref: string; token: string; source: TokenSource; label: string; accountHint: string | null }
+
+/** Every token worth trying for a workspace, in order. */
+async function candidates(orca: OrcaWorkerApi, wsPath: string | null): Promise<Candidate[]> {
+  const out: Candidate[] = []
+  const ws = wsPath ? readEnvToken(wsPath) : null
+  if (ws && wsPath) out.push({ ref: `ws:${wsPath}`, token: ws.token, source: 'workspace', label: ws.file, accountHint: ws.accountId })
+  for (const t of await savedTokens(orca)) out.push({ ref: `saved:${t.id}`, token: t.token, source: 'saved', label: t.label, accountHint: null })
+  const amb = ambientToken()
+  if (amb) out.push({ ref: amb.source, token: amb.token, source: amb.source, label: amb.source === 'env' ? 'CLOUDFLARE_API_TOKEN' : 'wrangler login', accountHint: null })
+  // The same token in two places only needs trying once.
+  return out.filter((c, i) => out.findIndex((o) => o.token === c.token) === i)
+}
+
+/** The token a target was found with. */
+async function tokenFor(orca: OrcaWorkerApi, ref: string): Promise<string | null> {
+  if (ref.startsWith('ws:')) return readEnvToken(ref.slice(3))?.token ?? null
+  if (ref.startsWith('saved:')) return (await savedTokens(orca)).find((t) => `saved:${t.id}` === ref)?.token ?? null
+  const amb = ambientToken()
+  return amb && amb.source === ref ? amb.token : null
+}
+
+async function withToken<T>(orca: OrcaWorkerApi, target: Target, fn: (t: string) => Promise<T>): Promise<Result<T>> {
+  const t = await tokenFor(orca, target.tokenRef)
+  if (!t) return { ok: false as const, error: 'The token this project was found with is gone. Refresh, or add a token in the panel.' }
   try {
-    return { ok: true as const, data: await fn(t.token) }
+    return { ok: true as const, data: await fn(t) }
   } catch (error) {
     return { ok: false as const, error: friendlyError(error) }
   }
 }
 
-/** Resolved targets keyed by workspace + settings + token, so the poll doesn't search accounts every time. */
+// ---- project -------------------------------------------------------------------------------------
+
+/** Resolved targets keyed by workspace + settings + tokens, so the poll doesn't search accounts every time. */
 type Located = { target: Target | null; source: ProjectContext['source']; error?: string; transient?: boolean }
 const targetCache = new Map<string, Located>()
-let cachedUser: { token: string; label: string } | null = null
 
 async function accountsFor(t: string, hint: string | null): Promise<Account[]> {
   if (hint) return [{ id: hint, name: '' }]
@@ -81,68 +139,78 @@ async function accountsFor(t: string, hint: string | null): Promise<Account[]> {
 export async function resolveContext(orca: OrcaWorkerApi): Promise<ProjectContext> {
   const fx = await fixtureMode(orca)
   if (fx) return fixtureContext(fx)
-  const tok = await token(orca)
   const settings = await readSettings(orca)
   const ctx = await orca.host.call('workspace.readContext').catch(() => null)
   const branch = ctx?.branch ? ctx.branch.replace(/^refs\/heads\//, '') : null
+
+  let wsPath: string | null = null
+  let remoteHost = false
+  if (ctx?.workspaceId) {
+    const list = await orca.host.call('workspace.list').catch(() => null)
+    const ws = list?.workspaces.find((w) => w.id === ctx.workspaceId)
+    remoteHost = Boolean(ws && ws.hostId && ws.hostId !== 'local')
+    wsPath = ws && !remoteHost ? ws.path : null
+  }
+  const cands = await candidates(orca, wsPath)
+  const tokens = (await savedTokens(orca)).map(({ id, label }) => ({ id, label }))
   const base = {
     branch,
-    hasToken: Boolean(tok),
-    tokenSource: tok?.source,
-    user: tok && cachedUser?.token === tok.token ? cachedUser.label : undefined,
-    workspaceName: ctx?.displayName
+    hasToken: cands.length > 0,
+    tokens,
+    workspaceName: ctx?.displayName,
+    workspaceTokenFile: cands.find((c) => c.source === 'workspace')?.label
   }
   const fromSetting = parseProjectSetting(settings.project)
   if (settings.project.trim() && !fromSetting)
     return { ...base, target: null, source: 'setting', error: `The project setting "${settings.project}" should look like pages/my-site or worker/my-api.` }
-  if (!tok) return { ...base, target: null, source: fromSetting ? 'setting' : 'none' }
+  if (!cands.length) return { ...base, target: null, source: fromSetting ? 'setting' : 'none' }
 
-  const key = [ctx?.workspaceId ?? '', settings.project, settings.accountId, tok.token.slice(-8)].join('|')
+  const key = [ctx?.workspaceId ?? '', settings.project, settings.accountId, ...cands.map((c) => `${c.ref}:${c.token.slice(-6)}`)].join('|')
   let hit = targetCache.get(key)
   if (!hit) {
-    hit = await locate(tok.token, settings, fromSetting, ctx?.workspaceId ?? null, ctx?.displayName ?? '')
+    hit = await locate()
     // Don't remember network or auth failures; do remember "nothing here" so the poll stays cheap.
     if (!hit.transient) targetCache.set(key, hit)
   }
-  return { ...base, target: hit.target, source: hit.source, error: hit.error }
+  const used = hit.target ? cands.find((c) => c.ref === hit.target?.tokenRef) : undefined
+  return { ...base, target: hit.target, source: hit.source, error: hit.error, tokenSource: used?.source, tokenLabel: used?.label }
 
-  async function locate(
-    t: string,
-    s: Settings,
-    want: ReturnType<typeof parseProjectSetting>,
-    workspaceId: string | null,
-    displayName: string
-  ): Promise<Located> {
+  async function locate(): Promise<Located> {
     let wrangler: ReturnType<typeof readWrangler> = null
     let repo: string | null = null
-    if (!want) {
-      if (!workspaceId) return { target: null, source: 'none', error: 'Focus a workspace, or set a project in Settings → Plugins → Cloudflare Deploys.' }
-      const list = await orca.host.call('workspace.list').catch(() => null)
-      const ws = list?.workspaces.find((w) => w.id === workspaceId)
-      if (ws && ws.hostId && ws.hostId !== 'local')
-        return { target: null, source: 'none', error: 'This workspace is on a remote host; set the project in Settings.' }
-      if (ws) {
-        wrangler = readWrangler(ws.path)
-        const remote = wrangler ? null : await remoteUrl(ws.path)
+    if (!fromSetting) {
+      if (!ctx?.workspaceId) return { target: null, source: 'none', error: 'Focus a workspace, or set a project in Settings → Plugins → Cloudflare Deploys.' }
+      if (remoteHost) return { target: null, source: 'none', error: 'This workspace is on a remote host; set the project in Settings.' }
+      if (wsPath) {
+        wrangler = readWrangler(wsPath)
+        const remote = wrangler ? null : await remoteUrl(wsPath)
         repo = remote ? repoFromRemote(remote) : null
       }
       if (!wrangler && !repo)
-        return { target: null, source: 'none', error: `"${displayName}" has no wrangler config and no GitHub or GitLab remote. Set a project in Settings.` }
+        return { target: null, source: 'none', error: `"${ctx.displayName}" has no wrangler config and no GitHub or GitLab remote. Set a project in Settings.` }
     }
-    const source: ProjectContext['source'] = want ? 'setting' : wrangler ? 'wrangler' : 'repo'
-    try {
-      const accounts = await accountsFor(t, s.accountId || ambientAccountId() || wrangler?.accountId || null)
-      if (!accounts.length) return { target: null, source, error: 'The token cannot see any Cloudflare account. Set the account ID in Settings.' }
-      const target = await findTarget(t, accounts, {
-        kind: want?.kind ?? wrangler?.kind ?? null,
-        name: want?.name ?? wrangler?.name ?? null,
-        repo
-      })
-      if (target) return { target, source }
-      const what = want ? `"${want.name}"` : wrangler ? `"${wrangler.name}" (from wrangler config)` : `a Pages project connected to ${repo}`
-      return { target: null, source, error: `Couldn't find ${what} in ${accounts.length === 1 ? 'the account' : `${accounts.length} accounts`}. Check the token's permissions, or set the project in Settings.` }
-    } catch (error) {
-      return { target: null, source, error: friendlyError(error), transient: true }
+    const source: ProjectContext['source'] = fromSetting ? 'setting' : wrangler ? 'wrangler' : 'repo'
+    const want = { kind: fromSetting?.kind ?? wrangler?.kind ?? null, name: fromSetting?.name ?? wrangler?.name ?? null, repo }
+    const failures: string[] = []
+    let transient = false
+    for (const c of cands) {
+      try {
+        const accounts = await accountsFor(c.token, settings.accountId || c.accountHint || wrangler?.accountId || ambientAccountId() || null)
+        const target = accounts.length ? await findTarget(c.token, accounts, want) : null
+        if (target) return { target: { ...target, tokenRef: c.ref }, source }
+      } catch (error) {
+        const msg = friendlyError(error)
+        if (!/401|403|permission/i.test(msg)) transient = true
+        failures.push(`${c.label}: ${msg}`)
+      }
+    }
+    const what = fromSetting ? `"${fromSetting.name}"` : wrangler ? `"${wrangler.name}" (from wrangler config)` : `a Pages project connected to ${repo}`
+    const tried = cands.length === 1 ? `the token (${cands[0].label})` : `${cands.length} tokens`
+    return {
+      target: null,
+      source,
+      error: `Couldn't find ${what} with ${tried}. Add the token for that Cloudflare account, or put CLOUDFLARE_API_TOKEN in the project's .env.local.${failures.length ? `\n${failures.join('\n')}` : ''}`,
+      transient
     }
   }
 }
@@ -154,41 +222,42 @@ async function setStatus(orca: OrcaWorkerApi, params: Record<string, unknown>): 
 async function fetchDeployments(orca: OrcaWorkerApi, target: Target): Promise<Result<Deployment[]>> {
   const fx = await fixtureMode(orca)
   if (fx) return { ok: true as const, data: fx === 'pages' ? fixturePagesDeployments : fixtureWorkerDeployments }
-  return withToken(orca, (t) => (target.kind === 'pages' ? pagesDeployments(t, target) : workerDeployments(t, target)))
+  return withToken(orca, target, (t) => (target.kind === 'pages' ? pagesDeployments(t, target) : workerDeployments(t, target)))
 }
 
 async function fetchBuilds(orca: OrcaWorkerApi, target: Target): Promise<Result<Deployment[]>> {
   if (target.kind !== 'worker') return { ok: true as const, data: [] }
   if (await fixtureMode(orca)) return { ok: true as const, data: fixtureBuilds }
-  return withToken(orca, (t) => workerBuilds(t, target))
+  return withToken(orca, target, (t) => workerBuilds(t, target))
 }
 
 export default function activate(orca: OrcaWorkerApi): void {
   // Orca accepts only plain JSON: drop fields left undefined.
   orca.panels.handle('cf.context', async () => JSON.parse(JSON.stringify(await resolveContext(orca))))
 
-  orca.panels.handle('cf.setToken', async ({ token: raw }) => {
+  orca.panels.handle('cf.addToken', async ({ token: raw }) => {
     const value = raw.trim()
     if (!value) return { ok: false as const, error: 'Paste a token first.' }
     try {
+      const list = await savedTokens(orca)
+      if (list.some((t) => t.token === value)) return { ok: false as const, error: 'That token is already saved.' }
       const settings = await readSettings(orca)
       const label = await checkToken(value, settings.accountId || ambientAccountId())
-      await orca.secrets.set(TOKEN_KEY, value)
-      cachedUser = { token: value, label }
+      const saved = { id: newId(), label, token: value }
+      await writeTokens(orca, [...list, saved])
       targetCache.clear()
       orca.panels.post('cf.tokenChanged', { hasToken: true })
       void poll()
-      return { ok: true as const, data: { user: label } }
+      return { ok: true as const, data: { id: saved.id, label } }
     } catch (error) {
       return { ok: false as const, error: friendlyError(error) }
     }
   })
 
-  orca.panels.handle('cf.clearToken', async () => {
-    await orca.secrets.delete(TOKEN_KEY).catch(() => {})
-    cachedUser = null
+  orca.panels.handle('cf.removeToken', async ({ id }) => {
+    await writeTokens(orca, (await savedTokens(orca)).filter((t) => t.id !== id))
     targetCache.clear()
-    orca.panels.post('cf.tokenChanged', { hasToken: Boolean(ambientToken()) })
+    orca.panels.post('cf.tokenChanged', { hasToken: true })
     void poll()
     return { ok: true as const, data: null }
   })
@@ -198,12 +267,12 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   orca.panels.handle('cf.detail', async ({ target, kind, id }) => {
     if (await fixtureMode(orca)) return { ok: true as const, data: fixtureDetail(kind, id) }
-    return withToken(orca, (t) => (kind === 'pages' ? pagesDetail(t, target, id) : kind === 'build' ? buildDetail(t, target, id) : workerDetail(t, target, id)))
+    return withToken(orca, target, (t) => (kind === 'pages' ? pagesDetail(t, target, id) : kind === 'build' ? buildDetail(t, target, id) : workerDetail(t, target, id)))
   })
 
   orca.panels.handle('cf.action', async ({ target, kind, id, action }) => {
     if (await fixtureMode(orca)) return { ok: true as const, data: null }
-    const result = await withToken(orca, (t) => deploymentAction(t, target, kind, id, action))
+    const result = await withToken(orca, target, (t) => deploymentAction(t, target, kind, id, action))
     if (result.ok) setTimeout(() => void poll(), 3000)
     return result.ok ? { ok: true as const, data: null } : result
   })
@@ -303,17 +372,6 @@ export default function activate(orca: OrcaWorkerApi): void {
     targetCache.clear()
     void schedule()
     void poll()
-  })
-
-  // Learn which account(s) the token sees, for the panel header.
-  void token(orca).then(async (t) => {
-    if (!t) return
-    try {
-      const settings = await readSettings(orca)
-      cachedUser = { token: t.token, label: await checkToken(t.token, settings.accountId || ambientAccountId()) }
-    } catch {
-      /* the panel shows the error when it calls */
-    }
   })
 
   void schedule()

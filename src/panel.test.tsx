@@ -7,8 +7,9 @@ const host = (kind: 'pages' | 'worker', hasToken = true) => {
   const actions: string[] = []
   const h = mockHost({
     requests: {
-      'cf.context': () => ({ ...fixtureContext(kind), hasToken: token }),
-      'cf.setToken': ({ token: t }) => (t === 'good' ? ((token = true), { ok: true as const, data: { user: 'Acme' } }) : { ok: false as const, error: 'Cloudflare rejected the token (401).' }),
+      'cf.context': () => ({ ...fixtureContext(kind), hasToken: token, tokens: token ? [{ id: 't1', label: 'Acme' }] : [] }),
+      'cf.addToken': ({ token: t }) => (t === 'good' ? ((token = true), { ok: true as const, data: { id: 't1', label: 'Acme' } }) : { ok: false as const, error: 'Cloudflare rejected the token (401).' }),
+      'cf.removeToken': () => ({ ok: true as const, data: null }),
       'cf.deployments': () => ({ ok: true as const, data: kind === 'pages' ? fixturePagesDeployments : fixtureWorkerDeployments }),
       'cf.builds': () => ({ ok: true as const, data: kind === 'worker' ? fixtureBuilds : [] }),
       'cf.detail': ({ kind: k, id }) => ({ ok: true as const, data: fixtureDetail(k, id) }),
@@ -22,10 +23,10 @@ test('asks for a token, rejects a bad one, accepts a good one', async () => {
   const { h } = host('pages', false)
   const view = await mount(panel, { host: h })
   await view.type({ label: 'API token' }, 'bad')
-  await view.press({ text: 'Save token' })
+  await view.press({ text: 'Add token' })
   assert.ok(view.find({ text: 'Cloudflare rejected the token (401).' }))
   await view.type({ label: 'API token' }, 'good', { replace: true })
-  await view.press({ text: 'Save token' })
+  await view.press({ text: 'Add token' })
   assert.equal(view.rowsOf({ label: 'Deployments' }).length, fixturePagesDeployments.length)
   assert.deepEqual(view.errors, [])
   await view.unmount()

@@ -1,6 +1,6 @@
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
 import * as main from './worker'
-import { buildStatus, pagesStatus, parseWrangler, setHttp, stripJsonc } from './cloudflare'
+import { buildStatus, pagesStatus, parseEnvToken, parseWrangler, setHttp, stripJsonc } from './cloudflare'
 import { healthOf, parseProjectSetting, repoFromRemote } from './model'
 
 const ACC = 'acc1'
@@ -33,18 +33,21 @@ test('saves a token only after Cloudflare accepts it, finds the Pages project, l
   const host = mockHost({ settings: { project: 'pages/site' } })
   const worker = await mountWorker(main, { host, events: ['workspace.changed'] })
 
-  const bad = await worker.request('cf.setToken', { token: 'bad' })
+  const bad = await worker.request('cf.addToken', { token: 'bad' })
   assert.equal(bad.ok, false)
-  assert.equal(host.data().secrets.apiToken, undefined)
+  assert.equal(host.data().secrets.apiTokens, undefined)
 
-  const good = await worker.request('cf.setToken', { token: 'good' })
-  assert.deepEqual(good, { ok: true, data: { user: 'Acme' } })
-  assert.equal(host.data().secrets.apiToken, 'good')
+  const good = await worker.request('cf.addToken', { token: 'good' })
+  assert.ok(good.ok && good.data.label === 'Acme')
+  assert.deepEqual(JSON.parse(host.data().secrets.apiTokens as string).map((t: { token: string }) => t.token), ['good'])
 
   const ctx = await worker.request('cf.context')
   assert.equal(ctx.target?.kind, 'pages')
   assert.equal(ctx.target?.url, 'https://acme.dev')
   assert.equal(ctx.source, 'setting')
+  assert.equal(ctx.tokenSource, 'saved')
+  assert.equal(ctx.target?.tokenRef, `saved:${good.ok ? good.data.id : ''}`)
+  assert.equal(JSON.stringify(ctx).includes('"good"'), false)
 
   const list = await worker.request('cf.deployments', { target: ctx.target! })
   assert.ok(list.ok)
@@ -58,6 +61,35 @@ test('saves a token only after Cloudflare accepts it, finds the Pages project, l
   const rb = await worker.request('cf.action', { target: ctx.target!, kind: 'pages', id: 'd2', action: 'rollback' })
   assert.deepEqual(rb, { ok: true, data: null })
   assert.ok(seen.includes(`POST accounts/${ACC}/pages/projects/site/deployments/d2/rollback`))
+  await worker.deactivate()
+})
+
+test('tries each saved token and uses the one whose account has the project', async () => {
+  const used: string[] = []
+  setHttp(async (method, url, token) => {
+    const path = url.replace('https://api.cloudflare.com/client/v4/', '')
+    used.push(`${token} ${method} ${path}`)
+    const acc = token === 'tokA' ? 'accA' : 'accB'
+    if (path.startsWith('accounts?')) return ok([{ id: acc, name: token === 'tokA' ? 'Client A' : 'Client B' }])
+    if (path === 'accounts/accB/pages/projects/shop') return ok({ name: 'shop', subdomain: 'shop.pages.dev', canonical_deployment: null })
+    if (path.startsWith('accounts/accB/pages/projects/shop/deployments')) return ok([])
+    if (path.endsWith('/workers/scripts')) return ok([])
+    return { status: 404, json: { success: false, errors: [{ code: 8000007, message: 'Project not found' }] } }
+  })
+  const host = mockHost({
+    settings: { project: 'shop' },
+    secrets: { apiTokens: JSON.stringify([{ id: 'a', label: 'Client A', token: 'tokA' }, { id: 'b', label: 'Client B', token: 'tokB' }]) }
+  })
+  const worker = await mountWorker(main, { host, events: ['workspace.changed'] })
+  const ctx = await worker.request('cf.context')
+  assert.equal(ctx.target?.accountId, 'accB')
+  assert.equal(ctx.target?.tokenRef, 'saved:b')
+  assert.equal(ctx.tokenLabel, 'Client B')
+  assert.deepEqual(ctx.tokens, [{ id: 'a', label: 'Client A' }, { id: 'b', label: 'Client B' }])
+  used.length = 0
+  const list = await worker.request('cf.deployments', { target: ctx.target! })
+  assert.ok(list.ok)
+  assert.ok(used.length > 0 && used.every((u) => u.startsWith('tokB ')))
   await worker.deactivate()
 })
 
@@ -86,6 +118,8 @@ test('reads wrangler configs and remotes', () => {
   assert.deepEqual(parseProjectSetting('worker/my-api'), { kind: 'worker', name: 'my-api' })
   assert.deepEqual(parseProjectSetting('site'), { kind: null, name: 'site' })
   assert.equal(parseProjectSetting('a/b/c'), null)
+  assert.deepEqual(parseEnvToken('FOO=1\nexport CLOUDFLARE_API_TOKEN="abc123" # dev\nCLOUDFLARE_ACCOUNT_ID=acc9 # x\n'), { token: 'abc123', accountId: 'acc9' })
+  assert.deepEqual(parseEnvToken('# CLOUDFLARE_API_TOKEN=nope\nCLOUDFLARE_API_TOKEN=\n'), { token: null, accountId: null })
 })
 
 test('computes health per environment', async () => {

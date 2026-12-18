@@ -62,13 +62,9 @@ const sameTarget = (a: Target | null | undefined, b: Target | null | undefined) 
 // ---- data -------------------------------------------------------------------------------------
 
 async function loadContext(): Promise<void> {
-  const ctx = await plugin.request('cf.context', undefined, { timeoutMs: 60_000 }).catch((e: Error) => ({
-    target: null,
-    branch: null,
-    source: 'none' as const,
-    hasToken: false,
-    error: e.message
-  }))
+  const ctx = await plugin.request('cf.context', undefined, { timeoutMs: 60_000 }).catch(
+    (e: Error): ProjectContext => ({ target: null, branch: null, source: 'none', hasToken: false, tokens: [], error: e.message })
+  )
   const before = read(context)
   set(context, ctx)
   if (!sameTarget(before?.target, ctx.target)) {
@@ -121,7 +117,7 @@ function refreshAll(): void {
 async function saveToken(): Promise<void> {
   set(busy, 'token')
   set(tokenError, null)
-  const answer = await plugin.request('cf.setToken', { token: read(tokenDraft) }).catch(fail)
+  const answer = await plugin.request('cf.addToken', { token: read(tokenDraft) }).catch(fail)
   set(busy, null)
   if (!answer.ok) {
     set(tokenError, answer.error)
@@ -132,9 +128,8 @@ async function saveToken(): Promise<void> {
   await loadContext()
 }
 
-async function clearToken(): Promise<void> {
-  await plugin.request('cf.clearToken').catch(fail)
-  set(editingToken, false)
+async function removeToken(id: string): Promise<void> {
+  await plugin.request('cf.removeToken', { id }).catch(fail)
   await loadContext()
 }
 
@@ -180,23 +175,56 @@ export function setup(ctx: PanelContext): void {
 
 // ---- views ------------------------------------------------------------------------------------
 
-function TokenSetup({ replacing }: { replacing: boolean }) {
+const SOURCE_TEXT: Record<string, string> = {
+  workspace: 'the workspace’s token',
+  saved: 'the saved token',
+  env: 'Orca’s environment',
+  wrangler: 'your wrangler login'
+}
+
+function TokenSetup() {
+  const ctx = read(context)
   const err = read(tokenError)
+  const tokens = ctx?.tokens ?? []
+  const first = !ctx?.hasToken
   return (
     <Card
-      title={replacing ? 'Change Cloudflare token' : 'Connect Cloudflare'}
-      description="An API token lets the panel read Pages and Workers deployments, and retry or roll them back."
+      title={first ? 'Connect Cloudflare' : 'Cloudflare tokens'}
+      description="Each Cloudflare account needs its own API token. For each workspace the panel tries the project’s own .env.local / .dev.vars / .env first, then each token saved here, and uses the first one that finds the project."
     >
       <Stack gap="sm">
+        {ctx?.workspaceTokenFile && (
+          <Callout tone="success" icon="check">
+            <Text size="sm">
+              {ctx.workspaceName ?? 'This workspace'} has its own token in <Code>{ctx.workspaceTokenFile}</Code>.
+            </Text>
+          </Callout>
+        )}
+        {tokens.length > 0 && (
+          <Stack gap="xs">
+            <Text size="sm" weight="medium">
+              Saved tokens
+            </Text>
+            {tokens.map((t) => (
+              <Row justify="between" align="center" gap="sm">
+                <Text size="sm" truncate>
+                  {t.label}
+                  {ctx?.target?.tokenRef === `saved:${t.id}` ? ' · in use here' : ''}
+                </Text>
+                <IconButton icon="delete" label={`Remove ${t.label}`} tooltip="Remove" variant="ghost" tone="danger" onPress={() => removeToken(t.id)} />
+              </Row>
+            ))}
+          </Stack>
+        )}
         <Text size="sm">
           Create one at <Link onPress={() => openUrl(TOKEN_URL)}>Cloudflare → My Profile → API Tokens</Link> with{' '}
           <Code>Cloudflare Pages: Edit</Code>, <Code>Workers Scripts: Edit</Code>, <Code>Workers CI: Read</Code> and{' '}
-          <Code>Account Settings: Read</Code>, then paste it here. It is kept in Orca's encrypted secrets.
+          <Code>Account Settings: Read</Code>. Tokens are kept in Orca's encrypted secrets.
         </Text>
         <Input
           label="API token"
           type="password"
-          placeholder="Paste a Cloudflare API token"
+          placeholder={tokens.length ? 'Add a token for another account' : 'Paste a Cloudflare API token'}
           value={read(tokenDraft)}
           invalid={Boolean(err)}
           onChange={(v) => set(tokenDraft, v)}
@@ -208,23 +236,19 @@ function TokenSetup({ replacing }: { replacing: boolean }) {
           </Text>
         )}
         <Row gap="xs">
-          <Button icon="check" disabled={!read(tokenDraft).trim() || read(busy) === 'token'} onPress={saveToken}>
-            {read(busy) === 'token' ? 'Checking…' : 'Save token'}
+          <Button icon="add" disabled={!read(tokenDraft).trim() || read(busy) === 'token'} onPress={saveToken}>
+            {read(busy) === 'token' ? 'Checking…' : 'Add token'}
           </Button>
-          {replacing && (
+          {!first && (
             <Button variant="ghost" onPress={() => set(editingToken, false)}>
-              Cancel
-            </Button>
-          )}
-          {replacing && (
-            <Button variant="ghost" tone="danger" icon="delete" onPress={clearToken}>
-              Remove token
+              Done
             </Button>
           )}
         </Row>
-        {!replacing && (
+        {first && (
           <Text muted size="xs">
-            <Code>CLOUDFLARE_API_TOKEN</Code> in Orca's environment, or a current <Code>wrangler login</Code>, also work.
+            <Code>CLOUDFLARE_API_TOKEN</Code> in the project’s <Code>.env.local</Code>, in Orca's environment, or a current{' '}
+            <Code>wrangler login</Code> also work.
           </Text>
         )}
       </Stack>
@@ -626,9 +650,16 @@ export default function Panel() {
     ctx === null ? (
       <Skeleton shape="text" lines={3} label="Finding the project" />
     ) : !ctx.hasToken || read(editingToken) ? (
-      <TokenSetup replacing={ctx.hasToken} />
+      <TokenSetup />
     ) : !t ? (
-      <EmptyState icon="cloud" title="No Cloudflare project" description={ctx.error ?? 'Focus a workspace with a wrangler config or a repository connected to Pages.'} />
+      <Stack gap="sm">
+        <EmptyState icon="cloud" title="No Cloudflare project" description={ctx.error ?? 'Focus a workspace with a wrangler config or a repository connected to Pages.'} />
+        <Row justify="center">
+          <Button icon="add" variant="outline" onPress={() => set(editingToken, true)}>
+            Add a token
+          </Button>
+        </Row>
+      </Stack>
     ) : read(selected) !== null ? (
       <DetailView />
     ) : (
@@ -660,9 +691,9 @@ export default function Panel() {
           <IconButton
             icon="settings"
             label="Cloudflare token"
-            tooltip={ctx?.user ? `Token: ${ctx.user}` : ctx?.tokenSource === 'wrangler' ? 'Using wrangler login' : 'Cloudflare token'}
+            tooltip={ctx?.tokenSource ? `Tokens · using ${SOURCE_TEXT[ctx.tokenSource]}${ctx.tokenSource === 'workspace' || ctx.tokenSource === 'saved' ? ` (${ctx.tokenLabel})` : ''}` : 'Cloudflare tokens'}
             variant="ghost"
-            disabled={!ctx?.hasToken}
+            disabled={!ctx}
             onPress={() => set(editingToken, true)}
           />
         </Row>

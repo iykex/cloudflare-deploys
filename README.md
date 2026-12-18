@@ -23,9 +23,24 @@ A sidebar panel and status bar item for Cloudflare Pages and Workers in the focu
 The plugin searches every account the token can see. Set **Account ID** (or `CLOUDFLARE_ACCOUNT_ID`)
 when the token can't list accounts.
 
-## Auth
+## Auth: one token per Cloudflare account
 
-Paste a Cloudflare API token into the panel. It is kept in Orca's encrypted plugin secrets. The token needs:
+Different projects usually live in different Cloudflare accounts, each with its own API token. For the
+focused workspace the plugin tries, in order:
+
+1. The project's own `CLOUDFLARE_API_TOKEN` (and `CLOUDFLARE_ACCOUNT_ID`) from `.env.local`, `.dev.vars`
+   or `.env` in the workspace root.
+2. Each token saved in the panel (⚙ → Add token). Add one for each account you deploy to.
+3. `CLOUDFLARE_API_TOKEN` in Orca's environment, then the OAuth token from `wrangler login` while it
+   hasn't expired (the plugin never refreshes it).
+
+The first token that finds the project is used for everything to do with that project. The panel shows
+which one, but never the token itself. Saved tokens are kept in Orca's encrypted plugin secrets.
+
+GitHub Actions secrets can't be read back from GitHub, so a token that only exists as a repo secret has to be
+created again (or rolled) in the Cloudflare dashboard and pasted here.
+
+A token needs:
 
 | Permission | For |
 | --- | --- |
@@ -34,9 +49,7 @@ Paste a Cloudflare API token into the panel. It is kept in Orca's encrypted plug
 | Account › Workers CI: Read | Workers Builds |
 | Account › Account Settings: Read | Listing accounts |
 
-Read-only tokens work too; retry and rollback will just fail with a 403. The plugin also uses
-`CLOUDFLARE_API_TOKEN` from Orca's environment, or the OAuth token from `wrangler login` while that
-token hasn't expired. It never refreshes wrangler's token itself.
+Read-only tokens work too; retry and rollback will just fail with a 403.
 
 ## Develop
 
